@@ -3,3 +3,4 @@ main.js
 data.json
 backend/.venv/
 __pycache__/
+backend/models/

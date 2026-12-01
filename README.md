@@ -10,10 +10,11 @@ Record online and in-person meetings and get a **speaker-labelled transcript and
 
 - **Online meetings** (Meet, Teams, Zoom…): your microphone and the system audio are recorded on separate tracks. Your voice is labelled with your name; the remote participants are separated by diarization. Remote audio leaking from your speakers into your mic is detected and removed.
 - **In-person meetings:** microphone only, every voice is diarized.
-- **Live transcript** in the sidebar while you record. The final note is ready a few seconds after you stop: the meeting has already been transcribed.
 - **Voices are remembered:** rename a speaker once (`SPEAKER_01` → `Alice`) and Alice is recognized by her voice in later meetings.
 - **Existing recordings:** transcribe any audio/video file (vault file or absolute path).
 - **Summary** with decisions and action items (`- [ ]` tasks), in the meeting's language.
+- **Notes for the summary:** when you stop, the window that asks for the title also takes notes for the summary: who the speakers are, what to focus on, the language to write in… They are kept in the note's `## Notes` section and reused by *Re-generate summary*.
+- **Linked from where you started:** the new meeting note is linked in the note you were in when you started recording, below the line your cursor was on.
 - **Rename speakers** (`SPEAKER_00` → `Alice`) across transcript, summary and frontmatter in one go; this also teaches the plugin Alice's voice.
 - Output to a new note (with frontmatter: date, duration, language, participants) or at the cursor.
 
@@ -72,7 +73,6 @@ In-person meetings only need the microphone. On Apple Silicon, transcription run
 | Start/stop recording — in-person meeting | Mic only, all voices diarized |
 | Transcribe an audio/video file | Pick a vault media file, or type an absolute path |
 | Rename speakers in current note | Replace speaker labels everywhere in the note, and remember their voices |
-| Show live transcript | Open the live transcript sidebar |
 | Re-generate summary from transcript in current note | Rebuilds the `## Summary` section |
 
 The ribbon mic icon starts/stops an online recording; while recording, the status bar shows a timer — click it to stop.

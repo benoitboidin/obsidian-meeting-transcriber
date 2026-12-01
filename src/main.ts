@@ -1,14 +1,22 @@
-import { FileSystemAdapter, Notice, Plugin, setIcon, TFile } from "obsidian";
+import { FileSystemAdapter, MarkdownView, Notice, Plugin, setIcon, TFile } from "obsidian";
 import * as fs from "fs";
 import * as path from "path";
 import { Backend, JobInput, TranscriptResult } from "./backend";
-import { askTitle, MediaPickerModal, RenameSpeakersModal } from "./modals";
-import { LIVE_VIEW_TYPE, LiveSession, LiveTranscriptView } from "./liveView";
-import { hms, plainTranscript, transcriptFromNote, writeResult } from "./noteWriter";
+import { askMeetingInfo, MediaPickerModal, MeetingInfo, RenameSpeakersModal } from "./modals";
+import { hms, insertAfterLine, notesFromNote, plainTranscript, transcriptFromNote, writeResult } from "./noteWriter";
 import { Recorder, RecordingMode } from "./recorder";
 import { dataDir, DEFAULT_SETTINGS, MTSettings, MTSettingTab, resolveBinary } from "./settings";
 import { summarize } from "./summarizer";
 import { VoiceStore } from "./voices";
+
+/** The note the user was in when a recording started, and where its cursor was. */
+interface Origin {
+	file: TFile;
+	/** Line to put the link after (the cursor's line, or the closest non-blank line above it); -1 = end of note. */
+	line: number;
+	/** That line's text, to find it again if the note was edited meanwhile. */
+	anchor: string;
+}
 
 export default class MeetingTranscriberPlugin extends Plugin {
 	settings!: MTSettings;
@@ -19,7 +27,7 @@ export default class MeetingTranscriberPlugin extends Plugin {
 	private ribbonEl!: HTMLElement;
 	private timer: number | null = null;
 	private recordTarget: TFile | null = null;
-	private live: LiveSession | null = null;
+	private recordOrigin: Origin | null = null;
 
 	async onload(): Promise<void> {
 		await this.loadSettings();
@@ -30,12 +38,10 @@ export default class MeetingTranscriberPlugin extends Plugin {
 		this.statusEl = this.addStatusBarItem();
 		this.statusEl.addClass("mod-clickable");
 		this.statusEl.onClickEvent(() => { if (this.recorder.isRecording) void this.stopRecording(); });
-		this.registerView(LIVE_VIEW_TYPE, (leaf) => new LiveTranscriptView(leaf));
 		this.ribbonEl = this.addRibbonIcon("mic", "Start/stop meeting recording (online)", () => void this.toggle("online"));
 
 		this.addCommand({ id: "toggle-online", name: "Start/stop recording — online meeting (mic + system audio)", callback: () => void this.toggle("online") });
 		this.addCommand({ id: "toggle-in-person", name: "Start/stop recording — in-person meeting (mic only)", callback: () => void this.toggle("in-person") });
-		this.addCommand({ id: "show-live", name: "Show live transcript", callback: () => void this.openLiveView() });
 		this.addCommand({
 			id: "transcribe-file", name: "Transcribe an audio/video file",
 			callback: () => new MediaPickerModal(this.app, vaultBase, (p) => void this.transcribeFile(p)).open(),
@@ -65,8 +71,6 @@ export default class MeetingTranscriberPlugin extends Plugin {
 
 	onunload(): void {
 		this.stopTimer();
-		void this.live?.cancel();
-		this.live = null;
 		this.backend.stop();
 		if (this.recorder.isRecording) {
 			this.recorder.stop()
@@ -82,11 +86,14 @@ export default class MeetingTranscriberPlugin extends Plugin {
 	}
 
 	async loadSettings(): Promise<void> {
-		const saved = (await this.loadData()) as (Partial<MTSettings> & { hfToken?: string }) | null;
-		const hadToken = saved?.hfToken !== undefined;
-		if (saved) delete saved.hfToken; // no longer needed (speaker models need no account): don't keep the secret
+		const saved = (await this.loadData()) as (Partial<MTSettings> & { hfToken?: string; liveTranscript?: boolean }) | null;
+		const stale = saved?.hfToken !== undefined || saved?.liveTranscript !== undefined;
+		if (saved) {
+			delete saved.hfToken; // no longer needed (speaker models need no account): don't keep the secret
+			delete saved.liveTranscript; // feature removed
+		}
 		this.settings = Object.assign({}, DEFAULT_SETTINGS, saved);
-		if (hadToken) await this.saveSettings();
+		if (stale) await this.saveSettings();
 		// Saved settings may point at a binary that no longer exists (or a bare name that the GUI PATH cannot find).
 		const uv = resolveBinary(this.settings.uvPath, "uv");
 		const ffmpeg = resolveBinary(this.settings.ffmpegPath, "ffmpeg");
@@ -116,36 +123,12 @@ export default class MeetingTranscriberPlugin extends Plugin {
 			return;
 		}
 		this.recordTarget = this.settings.outputMode === "cursor" ? this.app.workspace.getActiveFile() : null;
+		this.recordOrigin = this.origin();
 		new Notice(mode === "online" ? "Recording mic + system audio…" : "Recording microphone…");
 		this.startTimer();
 		this.updateUi();
-		const files = this.recorder.files;
-		if (this.settings.liveTranscript && files) {
-			const view = await this.openLiveView();
-			view?.reset(mode === "online" ? { mic: this.settings.myName, system: "Others" } : { mic: "", system: "" });
-			this.live = new LiveSession(this.backend, files, () => this.liveView());
-		} else {
-			// Warm up the backend while the meeting runs.
-			this.backend.ensureRunning().catch(() => { /* reported later */ });
-		}
-	}
-
-	private liveView(): LiveTranscriptView | null {
-		const leaf = this.app.workspace.getLeavesOfType(LIVE_VIEW_TYPE)[0];
-		return leaf?.view instanceof LiveTranscriptView ? leaf.view : null;
-	}
-
-	/** Opens (or reveals) the live transcript in the right sidebar. */
-	private async openLiveView(): Promise<LiveTranscriptView | null> {
-		let leaf = this.app.workspace.getLeavesOfType(LIVE_VIEW_TYPE)[0];
-		if (!leaf) {
-			const right = this.app.workspace.getRightLeaf(false);
-			if (!right) return null;
-			await right.setViewState({ type: LIVE_VIEW_TYPE, active: true });
-			leaf = right;
-		}
-		await this.app.workspace.revealLeaf(leaf);
-		return this.liveView();
+		// Warm up the backend while the meeting runs.
+		this.backend.ensureRunning().catch(() => { /* reported later */ });
 	}
 
 	private async stopRecording(): Promise<void> {
@@ -159,39 +142,59 @@ export default class MeetingTranscriberPlugin extends Plugin {
 			this.stopTimer();
 			this.updateUi();
 		}
-		// Ask for the title while the end of the meeting is being transcribed.
-		const title = this.settings.outputMode === "new-note" ? askTitle(this.app) : Promise.resolve("");
-		const live = this.live;
-		this.live = null;
-		const liveId = live ? await live.stop() : null;
+		// Ask for the title and notes while the end of the meeting is being transcribed.
+		const info = this.askInfo();
 		await this.process(
-			{ mic: rec.mic, system: rec.system, me: this.settings.myName, liveId: liveId ?? undefined },
-			rec.startedAt, title, rec.dir, this.recordTarget,
+			{ mic: rec.mic, system: rec.system, me: this.settings.myName },
+			rec.startedAt, info, rec.dir, this.recordTarget, this.recordOrigin,
 		);
 	}
 
 	private async transcribeFile(absPath: string): Promise<void> {
 		const target = this.settings.outputMode === "cursor" ? this.app.workspace.getActiveFile() : null;
-		const title = this.settings.outputMode === "new-note" ? askTitle(this.app) : Promise.resolve("");
+		const origin = this.origin();
+		const info = this.askInfo();
 		const mtime = fs.statSync(absPath).mtime;
 		await this.process({ mic: absPath, me: this.settings.myName }, mtime,
-			title.then((t) => t || path.parse(absPath).name), null, target);
+			info.then((i) => ({ ...i, title: i.title || path.parse(absPath).name })), null, target, origin);
+	}
+
+	private askInfo(): Promise<MeetingInfo> {
+		return askMeetingInfo(this.app, { title: this.settings.outputMode === "new-note", notes: this.settings.summarize });
+	}
+
+	/** The active note and its cursor line (the link to the meeting note goes there). */
+	private origin(): Origin | null {
+		const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+		const file = view?.file ?? this.app.workspace.getActiveFile();
+		if (!file || file.extension !== "md") return null;
+		if (!view || view.file !== file) return { file, line: -1, anchor: "" };
+		const ed = view.editor;
+		let line = ed.getCursor().line;
+		while (line > 0 && !ed.getLine(line).trim()) line--;
+		return ed.getLine(line).trim() ? { file, line, anchor: ed.getLine(line) } : { file, line: -1, anchor: "" };
+	}
+
+	/**
+	 * Adds a link to the meeting note in the note the meeting was started from: on its own line
+	 * after the line the cursor was on (found again by its text), or at the end of the note.
+	 */
+	private async linkFromOrigin(origin: Origin, meeting: TFile): Promise<void> {
+		if (!(this.app.vault.getAbstractFileByPath(origin.file.path) instanceof TFile)) return; // deleted meanwhile
+		const link = this.app.fileManager.generateMarkdownLink(meeting, origin.file.path);
+		await this.app.vault.process(origin.file, (c) => insertAfterLine(c, origin.line, origin.anchor, link));
 	}
 
 	/** Shared pipeline: transcribe → summarize → write → cleanup. */
 	private async process(
-		input: JobInput, date: Date, titleP: Promise<string>,
-		audioDir: string | null, target: TFile | null,
+		input: JobInput, date: Date, infoP: Promise<MeetingInfo>,
+		audioDir: string | null, target: TFile | null, origin: Origin | null,
 	): Promise<void> {
 		const notice = new Notice("Meeting Transcriber: starting backend…", 0);
-		const status = (message: string) => {
-			notice.setMessage(`Meeting Transcriber: ${message}`);
-			if (input.liveId) this.liveView()?.show({ kind: "processing", message: `${message[0].toUpperCase()}${message.slice(1)}` });
-		};
+		const status = (message: string) => notice.setMessage(`Meeting Transcriber: ${message}`);
 		const fail = (message: string) => {
 			notice.hide();
 			new Notice(message, 0);
-			if (input.liveId) this.liveView()?.show({ kind: "error", message });
 		};
 		let res: TranscriptResult;
 		try {
@@ -208,24 +211,31 @@ export default class MeetingTranscriberPlugin extends Plugin {
 
 		const meetingId = this.recognizeSpeakers(res);
 
+		status("waiting for the meeting details…");
+		const info = await infoP;
+
 		let summary: string | null = null;
 		if (this.settings.summarize) {
 			try {
-				summary = await summarize(this.settings, plainTranscript(res.segments), res.language, status);
+				summary = await summarize(this.settings, plainTranscript(res.segments), res.language, info.notes, status);
 			} catch (e) {
 				res.warnings = [...(res.warnings ?? []), `Summary failed (is Ollama running?): ${(e as Error).message}`];
 			}
 		}
 
-		status("waiting for the title…");
-		const title = await titleP;
-		const file = await writeResult(this.app, this.settings, res, summary, date, title,
+		const file = await writeResult(this.app, this.settings, res, summary, date, info.title, info.notes,
 			target ? { file: target, mode: "cursor" } : undefined);
 		if (meetingId) {
 			await this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => { fm["meeting-id"] = meetingId; });
 		}
+		if (origin && origin.file !== file && this.settings.linkFromOrigin) {
+			try {
+				await this.linkFromOrigin(origin, file);
+			} catch (e) {
+				new Notice(`Could not add the link in ${origin.file.basename}: ${(e as Error).message}`);
+			}
+		}
 		notice.hide();
-		if (input.liveId) this.liveView()?.show({ kind: "saved", file });
 		new Notice(`Transcript written to ${file.basename} (${hms(res.duration)})`);
 		if (!target) await this.app.workspace.getLeaf(false).openFile(file);
 
@@ -276,7 +286,7 @@ export default class MeetingTranscriberPlugin extends Plugin {
 		const lang = this.app.metadataCache.getFileCache(file)?.frontmatter?.language as string | undefined;
 		const notice = new Notice("Summarizing…", 0);
 		try {
-			const summary = await summarize(this.settings, transcript, lang, (m) => notice.setMessage(m));
+			const summary = await summarize(this.settings, transcript, lang, notesFromNote(content), (m) => notice.setMessage(m));
 			await this.app.vault.process(file, (c) => {
 				const block = `## Summary\n\n${summary.trim()}\n\n`;
 				const existing = /## Summary\n[\s\S]*?(?=\n## |$)/;

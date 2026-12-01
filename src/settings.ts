@@ -10,7 +10,6 @@ export interface MTSettings {
 	myName: string;
 	language: string; // "" = auto
 	whisperModel: string;
-	liveTranscript: boolean;
 	recognizeVoices: boolean;
 	voiceThreshold: number;
 	minSpeakers: number; // 0 = auto
@@ -27,6 +26,7 @@ export interface MTSettings {
 	outputMode: "new-note" | "cursor";
 	notesFolder: string;
 	collapseTranscript: boolean;
+	linkFromOrigin: boolean;
 	summarize: boolean;
 	ollamaUrl: string;
 	ollamaModel: string;
@@ -80,7 +80,7 @@ export const DEFAULT_SETTINGS: MTSettings = {
 	outputMode: "new-note",
 	notesFolder: "Meetings",
 	collapseTranscript: true,
-	liveTranscript: true,
+	linkFromOrigin: true,
 	recognizeVoices: true,
 	voiceThreshold: DEFAULT_MATCH_THRESHOLD,
 	summarize: true,
@@ -118,10 +118,6 @@ export class MTSettingTab extends PluginSettingTab {
 				.addOptions({ "large-v3": "large-v3", "large-v3-turbo": "large-v3-turbo", medium: "medium", small: "small" })
 				.setValue(s.whisperModel)
 				.onChange(async (v) => { s.whisperModel = v; await save(); }));
-		new Setting(containerEl)
-			.setName("Live transcript")
-			.setDesc("Transcribe while you record and show it in the sidebar. The note is then ready a few seconds after you stop, instead of minutes. Keeps the model on the GPU during the meeting.")
-			.addToggle((t) => t.setValue(s.liveTranscript).onChange(async (v) => { s.liveTranscript = v; await save(); }));
 		new Setting(containerEl)
 			.setName("Speakers (min / max)")
 			.setDesc("0 = let the model decide. Setting the exact number improves diarization.")
@@ -188,6 +184,10 @@ export class MTSettingTab extends PluginSettingTab {
 			.setName("Collapse transcript")
 			.setDesc("Wrap the transcript in a folded callout.")
 			.addToggle((t) => t.setValue(s.collapseTranscript).onChange(async (v) => { s.collapseTranscript = v; await save(); }));
+		new Setting(containerEl)
+			.setName("Link from the current note")
+			.setDesc("Add a link to the new meeting note in the note you were in when the recording started, below the line your cursor was on.")
+			.addToggle((t) => t.setValue(s.linkFromOrigin).onChange(async (v) => { s.linkFromOrigin = v; await save(); }));
 
 		new Setting(containerEl).setName("Summary (Ollama)").setHeading();
 		new Setting(containerEl)

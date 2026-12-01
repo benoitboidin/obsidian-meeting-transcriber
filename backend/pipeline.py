@@ -17,15 +17,12 @@ import json
 import sys
 import tempfile
 from dataclasses import asdict, dataclass
-from typing import TYPE_CHECKING, Callable, Optional
+from typing import Callable, Optional
 
 import numpy as np
 
 from asr import Transcriber, Word, transcribe_file
 from audio import Wav, plan_chunks, to_wav16k
-
-if TYPE_CHECKING:
-    from live import LiveSession
 
 Progress = Callable[[str, float], None]
 
@@ -122,18 +119,13 @@ def drop_bleed(mic: list[Segment], system: list[Segment], threshold: float = 0.6
     return kept
 
 
-# ------------------------------------------------------------------------ Main
-
-
 # ----------------------------------------------------------------------- Main
 
 def run(mic: str, system: Optional[str] = None, me: str = "Me",
         language: Optional[str] = None, whisper_model: str = "large-v3", min_speakers: Optional[int] = None,
         max_speakers: Optional[int] = None, progress: Progress = _noop,
-        chunk_sec: float = CHUNK_SEC, live: Optional["LiveSession"] = None,
-        after_asr: Callable[[], None] = lambda: None) -> dict:
-    """`live`: a live session that already transcribed this recording while it was made.
-    `after_asr`: called once transcription is done (e.g. to unload Whisper before diarization)."""
+        chunk_sec: float = CHUNK_SEC, after_asr: Callable[[], None] = lambda: None) -> dict:
+    """`after_asr`: called once transcription is done (e.g. to unload Whisper before diarization)."""
     warnings: list[str] = []
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -144,27 +136,17 @@ def run(mic: str, system: Optional[str] = None, me: str = "Me",
         sys_chunks = plan_chunks(sys_wav, chunk_sec) if sys_wav else []
         duration = max(mic_wav.duration, sys_wav.duration if sys_wav else 0.0)
 
-        if live is not None:
-            progress("finishing live transcript", 0.0)
-            if not live.finish():
-                warnings.append(f"Live transcript failed ({live.error}); transcribed again after the meeting.")
-                live = None
-        if live is not None:
-            mic_words, sys_words = live.words("mic"), live.words("system")
-            lang = live.detected_language()
-            warnings += live.tr.warnings
-        else:
-            tr = Transcriber(whisper_model)
-            progress("loading whisper", 0.0)
-            mic_words, lang = transcribe_file(tr, mic_wav, mic_chunks, language,
-                                              "your mic" if sys_wav else "audio", progress)
-            sys_words: list[Word] = []
-            if sys_wav:
-                sys_words, sys_lang = transcribe_file(tr, sys_wav, sys_chunks, language or lang,
-                                                      "remote audio", progress)
-                if sys_lang and len(sys_words) >= len(mic_words):
-                    lang = sys_lang
-            warnings += tr.warnings
+        tr = Transcriber(whisper_model)
+        progress("loading whisper", 0.0)
+        mic_words, lang = transcribe_file(tr, mic_wav, mic_chunks, language,
+                                          "your mic" if sys_wav else "audio", progress)
+        sys_words: list[Word] = []
+        if sys_wav:
+            sys_words, sys_lang = transcribe_file(tr, sys_wav, sys_chunks, language or lang,
+                                                  "remote audio", progress)
+            if sys_lang and len(sys_words) >= len(mic_words):
+                lang = sys_lang
+        warnings += tr.warnings
 
         after_asr()
 

@@ -22,7 +22,7 @@ Bullets. Write "None" if there are none.
 - [ ] Owner — task (deadline if mentioned)
 Write "None" if there are none.
 
-Only use information present in the transcript. Speaker labels like SPEAKER_00 are unknown people; keep them as-is. Do not add any preamble.`;
+Only use information present in the transcript (and the notes, if any). Speaker labels like SPEAKER_00 are unknown people; keep them as-is. Do not add any preamble.`;
 
 async function chat(s: MTSettings, system: string, user: string): Promise<string> {
 	const r = await requestUrl({
@@ -58,11 +58,17 @@ function chunk(text: string): string[] {
 	return chunks;
 }
 
-/** `transcript` is plain "[hh:mm:ss] Speaker: text" lines. */
+/** The user's notes, given to every call: context to interpret the transcript and instructions for the minutes. */
+function notesInstruction(notes: string): string {
+	if (!notes.trim()) return "";
+	return `\n\nThe person who recorded the meeting gave these notes. Use them to understand the meeting (who the speakers are, its purpose, correct spellings) and follow their instructions about the minutes: they take precedence over the default instructions, including the answer language. The notes were not said in the meeting: do not report them as discussion.\n<notes>\n${notes.trim()}\n</notes>`;
+}
+
+/** `transcript` is plain "[hh:mm:ss] Speaker: text" lines; `notes` is optional context from the user. */
 export async function summarize(
-	s: MTSettings, transcript: string, lang: string | undefined, onProgress?: (msg: string) => void,
+	s: MTSettings, transcript: string, lang: string | undefined, notes = "", onProgress?: (msg: string) => void,
 ): Promise<string> {
-	const system = `You are an assistant that writes concise, factual meeting minutes. ${languageInstruction(lang)}`;
+	const system = `You are an assistant that writes concise, factual meeting minutes. ${languageInstruction(lang)}${notesInstruction(notes)}`;
 	const parts = chunk(transcript);
 	if (parts.length === 1) {
 		onProgress?.("Summarizing…");
@@ -75,10 +81,10 @@ export async function summarize(
 			`This is part ${i + 1} of ${parts.length} of a meeting transcript. Write detailed notes of this part: key points, decisions, action items with owners.\n\nTranscript part:\n${parts[i]}`));
 	}
 	// Very long meetings: condense groups of notes until they fit in one final call.
-	let notes = partials.map((p, i) => `--- Part ${i + 1} ---\n${p}`);
-	for (let round = 1; notes.join("\n\n").length > CHUNK_CHARS && notes.length > 1; round++) {
+	let merged = partials.map((p, i) => `--- Part ${i + 1} ---\n${p}`);
+	for (let round = 1; merged.join("\n\n").length > CHUNK_CHARS && merged.length > 1; round++) {
 		const groups: string[][] = [[]];
-		for (const n of notes) {
+		for (const n of merged) {
 			const g = groups[groups.length - 1];
 			if (g.length && (g.join("\n\n").length + n.length > CHUNK_CHARS)) groups.push([n]); else g.push(n);
 		}
@@ -88,9 +94,9 @@ export async function summarize(
 			next.push(`--- Section ${i + 1} ---\n` + await chat(s, system,
 				`Below are notes on consecutive parts of one meeting. Merge them into shorter notes, keeping every decision and action item with its owner.\n\n${groups[i].join("\n\n")}`));
 		}
-		notes = next;
+		merged = next;
 	}
 	onProgress?.("Merging summaries…");
 	return chat(s, system,
-		`Below are notes on consecutive parts of one meeting. Merge them into final minutes.\n${SECTIONS}\n\n${notes.join("\n\n")}`);
+		`Below are notes on consecutive parts of one meeting. Merge them into final minutes.\n${SECTIONS}\n\n${merged.join("\n\n")}`);
 }

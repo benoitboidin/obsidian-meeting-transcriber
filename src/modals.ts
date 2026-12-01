@@ -3,39 +3,67 @@ import * as fs from "fs";
 import * as path from "path";
 import { TRANSCRIPT_LINE } from "./noteWriter";
 
-/** Asks for an optional meeting title. Resolves "" if skipped. */
-export class TitleModal extends Modal {
-	private value = "";
+export interface MeetingInfo {
+	title: string;
+	/** Context and instructions for the summary, written by the user. */
+	notes: string;
+}
+
+/** Asks for an optional title and notes for the summary. Resolves empty fields if skipped. */
+export class MeetingInfoModal extends Modal {
+	private info: MeetingInfo = { title: "", notes: "" };
 	private done = false;
 
-	constructor(app: App, private resolve: (title: string) => void) {
+	constructor(app: App, private fields: { title: boolean; notes: boolean }, private resolve: (info: MeetingInfo) => void) {
 		super(app);
 	}
 
 	onOpen(): void {
-		this.titleEl.setText("Meeting title");
-		new Setting(this.contentEl).setName("Title (optional)").addText((t) => {
-			t.setPlaceholder("e.g. Weekly sync").onChange((v) => (this.value = v));
-			t.inputEl.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); this.submit(); } });
-			window.setTimeout(() => t.inputEl.focus(), 50);
+		this.titleEl.setText("Meeting details");
+		const submitOn = (el: HTMLElement, needsMod: boolean) => el.addEventListener("keydown", (e: KeyboardEvent) => {
+			if (e.key === "Enter" && (!needsMod || e.ctrlKey || e.metaKey)) { e.preventDefault(); this.submit(); }
 		});
+		let first: HTMLElement | null = null;
+		if (this.fields.title) {
+			new Setting(this.contentEl).setName("Title").setDesc("Optional.").addText((t) => {
+				t.setPlaceholder("e.g. Weekly sync").onChange((v) => (this.info.title = v));
+				submitOn(t.inputEl, false);
+				first = t.inputEl;
+			});
+		}
+		if (this.fields.notes) {
+			new Setting(this.contentEl)
+				.setName("Notes for the summary")
+				.setDesc("Optional. Context or instructions the summary should take into account: who the speakers are, what to focus on, terms to spell right…")
+				.setClass("mt-notes-setting")
+				.addTextArea((t) => {
+					t.setPlaceholder("e.g. SPEAKER_00 is Camille from the agency. Focus on the website feedback; list every requested change.")
+						.onChange((v) => (this.info.notes = v));
+					t.inputEl.rows = 5;
+					submitOn(t.inputEl, true);
+					first ??= t.inputEl;
+				});
+		}
 		new Setting(this.contentEl).addButton((b) => b.setButtonText("Transcribe").setCta().onClick(() => this.submit()));
+		window.setTimeout(() => first?.focus(), 50);
 	}
 
 	private submit(): void {
 		this.done = true;
-		this.resolve(this.value.trim());
+		this.resolve({ title: this.info.title.trim(), notes: this.info.notes.trim() });
 		this.close();
 	}
 
 	onClose(): void {
-		if (!this.done) this.resolve("");
+		if (!this.done) this.resolve({ title: "", notes: "" });
 		this.contentEl.empty();
 	}
 }
 
-export function askTitle(app: App): Promise<string> {
-	return new Promise((resolve) => new TitleModal(app, resolve).open());
+/** Shows the modal with the fields that apply; resolves immediately if there are none. */
+export function askMeetingInfo(app: App, fields: { title: boolean; notes: boolean }): Promise<MeetingInfo> {
+	if (!fields.title && !fields.notes) return Promise.resolve({ title: "", notes: "" });
+	return new Promise((resolve) => new MeetingInfoModal(app, fields, resolve).open());
 }
 
 const MEDIA_EXT = ["wav", "mp3", "m4a", "ogg", "opus", "flac", "webm", "mp4", "mov", "mkv", "aac"];

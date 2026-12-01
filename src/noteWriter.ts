@@ -29,11 +29,36 @@ export function transcriptFromNote(content: string): string {
 	return out.join("\n");
 }
 
-export function renderBody(res: TranscriptResult, summary: string | null, s: MTSettings): string {
+/** The "## Notes" section of a meeting note (the notes given for the summary), "" if none. */
+export function notesFromNote(content: string): string {
+	const m = /^## Notes\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(content);
+	return m ? m[1].trim() : "";
+}
+
+/**
+ * Inserts `text` as a new line after the line reading `anchor` (the occurrence closest to
+ * `line`, outside the frontmatter), or at the end of the note if there is no such line.
+ */
+export function insertAfterLine(content: string, line: number, anchor: string, text: string): string {
+	const lines = content.split("\n");
+	const fmEnd = lines[0] === "---" ? lines.indexOf("---", 1) : -1;
+	let at = -1;
+	if (anchor) {
+		lines.forEach((l, i) => {
+			if (l === anchor && i > fmEnd && (at < 0 || Math.abs(i - line) < Math.abs(at - line))) at = i;
+		});
+	}
+	if (at < 0) return `${content.trimEnd()}\n\n${text}\n`;
+	lines.splice(at + 1, 0, text);
+	return lines.join("\n");
+}
+
+export function renderBody(res: TranscriptResult, summary: string | null, s: MTSettings, notes = ""): string {
 	const parts: string[] = [];
 	if (res.warnings?.length) {
 		parts.push(`> [!warning] Transcription warnings\n${res.warnings.map((w) => `> ${w.split("\n")[0]}`).join("\n")}\n`);
 	}
+	if (notes) parts.push(`## Notes\n\n${notes}\n`);
 	if (summary !== null) parts.push(`## Summary\n\n${summary.trim()}\n`);
 	const lines = res.segments.map((seg) => `**[${hms(seg.start)}] ${seg.speaker}:** ${seg.text}`);
 	if (s.collapseTranscript) {
@@ -57,10 +82,10 @@ function safeName(t: string): string {
 
 /** Writes the result according to settings; returns the file written to. */
 export async function writeResult(
-	app: App, s: MTSettings, res: TranscriptResult, summary: string | null, date: Date, title: string,
+	app: App, s: MTSettings, res: TranscriptResult, summary: string | null, date: Date, title: string, notes: string,
 	target?: { file: TFile; mode: "cursor" | "append" },
 ): Promise<TFile> {
-	const body = renderBody(res, summary, s);
+	const body = renderBody(res, summary, s, notes);
 
 	if (target || s.outputMode === "cursor") {
 		const view = app.workspace.getActiveViewOfType(MarkdownView);

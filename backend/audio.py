@@ -1,11 +1,9 @@
-"""Audio access: conversion to 16 kHz mono WAV, random access reads, chunk planning,
-and reading a WAV file that ffmpeg is still writing (live transcript)."""
+"""Audio access: conversion to 16 kHz mono WAV, random access reads and chunk planning."""
 from __future__ import annotations
 
 import os
 import subprocess
 import wave
-from typing import Optional
 
 import numpy as np
 
@@ -57,56 +55,6 @@ class Wav:
 
     def close(self) -> None:
         self.f.close()
-
-
-class GrowingWav:
-    """Reads a 16 kHz mono s16 WAV while ffmpeg is still writing it.
-
-    During recording ffmpeg leaves the data size as a placeholder, so the readable
-    length comes from the file size; once ffmpeg finishes, the header is exact.
-    """
-
-    def __init__(self, path: str):
-        self.path = path
-        self.data_offset: Optional[int] = None
-
-    def _find_data(self) -> Optional[tuple[int, int]]:
-        """(offset of the samples, declared data size) once the header is on disk."""
-        try:
-            with open(self.path, "rb") as f:
-                head = f.read(4096)
-        except FileNotFoundError:
-            return None
-        if len(head) < 12 or head[:4] != b"RIFF" or head[8:12] != b"WAVE":
-            return None
-        pos = 12
-        while pos + 8 <= len(head):
-            cid, size = head[pos:pos + 4], int.from_bytes(head[pos + 4:pos + 8], "little")
-            if cid == b"data":
-                return pos + 8, size
-            pos += 8 + size + (size & 1)
-        return None
-
-    def samples(self) -> int:
-        """Number of complete samples currently readable."""
-        found = self._find_data()
-        if not found:
-            return 0
-        self.data_offset, declared = found
-        size = os.path.getsize(self.path) - self.data_offset
-        if 0 < declared < 0xFFFFFFF0:  # finalised header
-            size = min(size, declared)
-        return max(0, size) // 2
-
-    def read(self, a: int, b: int) -> np.ndarray:
-        """Samples [a, b) as float32."""
-        if self.data_offset is None or b <= a:
-            return np.zeros(0, dtype=np.float32)
-        with open(self.path, "rb") as f:
-            f.seek(self.data_offset + 2 * a)
-            data = f.read(2 * (b - a))
-        data = data[: len(data) // 2 * 2]
-        return np.frombuffer(data, dtype=np.int16).astype(np.float32) / 32768.0
 
 
 def quietest_point(audio: np.ndarray, offset: float = 0.0) -> float:

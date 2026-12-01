@@ -1,7 +1,6 @@
 """Speech-to-text: faster-whisper (NVIDIA GPU or CPU) or mlx-whisper (Apple GPU).
 
-One model is kept loaded and shared by the live transcript and the final pass;
-a lock makes them take turns on the GPU.
+One model is kept loaded between jobs; a lock makes jobs take turns on the GPU.
 """
 from __future__ import annotations
 
